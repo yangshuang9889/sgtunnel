@@ -4,6 +4,10 @@
 
 一键建立 SSH 隧道，从本地安全访问远程服务器上的多个管理面板（1Panel、雷池 WAF 等）。
 
+![界面截图](assets/screenshot.png)
+
+主界面一览：面板下拉切换、密钥/密码认证互斥选择、隧道状态与日志区一目了然。
+
 ---
 
 ## 下载
@@ -100,7 +104,7 @@
 爽哥面板隧道助手/
 ├── sgtunnel.py                 # 主程序（单文件单类 TunnelApp，纯 tkinter + 标准库）
 ├── 爽哥面板隧道助手.spec        # PyInstaller 打包脚本
-├── assets/                     # 图标（ico / 多尺寸 png）与赞助二维码
+├── assets/                     # 图标（ico / 多尺寸 png）、赞助二维码与界面截图
 ├── config.example.json         # 配置模板，复制为 config.json 后填写
 ├── docs/
 │   ├── 项目介绍.md              # 项目设计思路与使用说明
