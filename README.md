@@ -1,4 +1,4 @@
-# 爽哥面板隧道助手 v2.3
+# 爽哥面板隧道助手 v2.4
 
 ## 一句话介绍
 
@@ -10,6 +10,7 @@
 
 | 版本 | 文件 | 适用平台 |
 | ---- | ---- | -------- |
+| V2.4 | [sgtunnel-v2.4-win64.exe](https://github.com/yangshuang9889/sgtunnel/releases/download/v2.4/sgtunnel-v2.4-win64.exe) | Windows x64 |
 | V2.3 | [sgtunnel-v2.3-win64.exe](https://github.com/yangshuang9889/sgtunnel/releases/download/v2.3/sgtunnel-v2.3-win64.exe) | Windows x64 |
 
 - 全部版本与更新记录见 [Releases](https://github.com/yangshuang9889/sgtunnel/releases)
@@ -125,7 +126,7 @@ pyinstaller --clean --noconfirm 爽哥面板隧道助手.spec
 ## 技术细节
 
 - **GUI**：Python tkinter，暗色主题，大按钮适配脚操作
-- **打包**：PyInstaller 单文件 exe，约 11.1 MB（图标与二维码资源已内嵌，无需附带 assets 目录）
+- **打包**：PyInstaller 单文件 exe，约 11.9 MB（图标与二维码资源已内嵌，无需附带 assets 目录）
 - **零第三方依赖**：源码无顶层 `import PIL`，DPAPI 由 `ctypes` 直调系统 `crypt32` / `kernel32` 实现；spec 的 `excludes` 显式排除 PIL 与 numpy
 - **SSH 参数**：StrictHostKeyChecking=no、ServerAliveInterval=30、ExitOnForwardFailure=yes
 - **后台运行**：窗口隐藏模式，无控制台弹窗
@@ -135,6 +136,7 @@ pyinstaller --clean --noconfirm 爽哥面板隧道助手.spec
 
 ## 版本历史
 
+- **v2.4**：新增「检查更新」按钮——HTTPS 拉取项目更新页比对版本号，发现新版本时按钮变为「前往更新页」直接跳转下载（超时 12 秒、上限 512KB，正则三档兜底取版本号）；修复窗口标题栏与任务栏图标（WM_SETICON 双通道注入 + 回读校验，与 app.ico 像素差异 0%）
 - **v2.3（2026-11-06 修订）**：报错提示全面中文化——`ssh` 输出、退出码、端口占用、参数校验失败一律给出"人话结论 + 下一步动作"两段式说明，不再是英文原文与裸 `code 255`
 - **v2.3**：新增赞助支持卡片（二维码随包分发）、自制应用图标（最终采用用户原图直出，窗口与 exe 双通道生效）；沿用 v2.2 的密码加密存储
 - **v2.2**：密码改为 Windows DPAPI 加密存储（`password_enc`），重启自动回填，换机自动降级提示

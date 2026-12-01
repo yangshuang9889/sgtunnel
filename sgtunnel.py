@@ -1,6 +1,6 @@
 ﻿# -*- coding: utf-8 -*-
 """
-爽哥面板隧道助手 V2.3
+爽哥面板隧道助手 V2.4
 一键建立 SSH 隧道访问服务器管理面板
 
 认证方式:
@@ -22,6 +22,7 @@ import os
 import json
 import math
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -30,12 +31,14 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import urllib.error
+import urllib.request
 import webbrowser
 from tkinter import ttk
 
 # ===== 版本 =====
 APP_NAME = "爽哥面板隧道助手"
-APP_VER = "2.3"
+APP_VER = "2.4"
 
 # ===== 路径与常量 =====
 if getattr(sys, "frozen", False):
@@ -63,11 +66,55 @@ BTN_TEXTS = {
     "open": "🌐  打开面板",
     "save": "💾  保存配置",
     "reload": "🔄  重新加载",
+    "update": "⬆️  检查更新",
 }
 
 # 应用图标资源(V2.3): 主窗口图标双通道加载, exe 文件图标由 spec 的 icon= 负责
 ICON_ICO_NAME = "app.ico"     # 多尺寸 ICO(16/24/32/48/64/128/256), 通道一首选
 ICON_PNG_NAME = "app.png"     # 256px PNG, 通道二兜底
+# 更新检查(V2.3 增量): 更新页固定, 页内版本历史以 "v2.4 ：..." 形式记录,
+# 点『检查更新』联网取页面上的最高版本号与 APP_VER 比较, 高于本地才引导去更新页。
+UPDATE_URL = "https://sgfx.xn--yrv04v.com/archives/shuang-ge-mian-ban-sui-dao-zhu-shou"
+UPDATE_TIMEOUT = 12            # 单次 HTTP 超时(秒); 走后台线程, 不阻塞界面
+UPDATE_MAX_BYTES = 512 * 1024  # 只读页面前 512KB, 防异常大响应拖住线程
+UPDATE_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+# 版本号三条取法, 由严到宽: (1)版本历史条目 "v2.4 ：" (2)"最新版本 v2.4" (3)全文任意 vX.Y
+UPDATE_VER_PATTERNS = (
+    r"[vV]\s?(\d+(?:\.\d+){1,2})\s*[:：]",
+    r"最新版本[^0-9]{0,8}[vV]?\s?(\d+(?:\.\d+){1,2})",
+    r"[vV](\d+\.\d+(?:\.\d+)?)",
+)
+
+
+def ver_tuple(text):
+    """把 "2.3" / "2.3.1" 解析成可比较元组, 非法返回 None。"""
+    try:
+        parts = [int(x) for x in str(text).strip().split(".") if x != ""]
+    except (TypeError, ValueError):
+        return None
+    return tuple(parts) if parts else None
+
+
+def extract_max_ver(html):
+    """从更新页 HTML 里取最高版本号; 严规则命中就不再退到更宽的规则。"""
+    for pat in UPDATE_VER_PATTERNS:
+        best = None
+        for m in re.finditer(pat, html or ""):
+            t = ver_tuple(m.group(1))
+            if t is None:
+                continue
+            if best is None or t > best:
+                best = t
+        if best is not None:
+            return best
+    return None
+
+
+def ver_text(t):
+    """元组版本号转显示串, 空值返回 '?'。"""
+    return ".".join(str(x) for x in t) if t else "?"
+
 
 # ===== 体验与健壮性参数(V2.3 体验优化轮) =====
 LOG_MAX_LINES = 2000        # 日志区最大保留行数: 超出丢最旧行, 防长时间运行内存膨胀
@@ -315,15 +362,15 @@ class TunnelApp:
         self._tick_id = None          # 定时器 after id(便于自适应重排)
 
         root.title(f"{APP_NAME} v{APP_VER}")
-        # 2026-11-06 按要求去掉主窗口标题栏左上角图标:
-        #   ① 自定义盾牌图标已在 _deferred_init 步骤表里停用(见该处注释);
-        #   ② 再由 _clear_titlebar_icon 给窗口塞全透明 HICON 顶掉大小图标 ——
-        #      只发 WM_SETICON(lParam=0) 会回落到 Tk 内建默认图标(羽毛)或空白黑块。
-        #   打包版 exe 内嵌 app.ico, Tk 映射完成后还会再设一次, 故方法内部自带
-        #   WM_GETICON 校验 + 400ms 重试(最多 8 次); 这里先按 60/300ms 起两次头。
-        # 失败不影响启动, 仅日志可查; 需要恢复图标时删掉下面两行调度并取消步骤表注释即可。
-        root.after(60, self._clear_titlebar_icon)
-        root.after(300, self._clear_titlebar_icon)
+        # 2026-12-01 按要求恢复图标, 全位置统一蓝盾:
+        #   ① _deferred_init 步骤表里恢复 _apply_window_icon(ico 直设 + png 兜底);
+        #   ② 再由 _force_app_icon 在窗口映射后对顶层 HWND 的 ICON_SMALL(标题栏)/
+        #      ICON_BIG(任务栏、Alt+Tab) 各发一次 WM_SETICON, 塞真 HICON(蓝盾)。
+        # 打包版 exe 内嵌 app.ico, Tk 映射完成后还会再设一次图标, 故 _force_app_icon
+        # 自带 WM_GETICON 回读校验 + 400ms 重试(最多 8 次); 失败只写日志, 不影响启动。
+        # 旧的 _clear_titlebar_icon(全透明 HICON 清图标) 已停用, 方法本体保留备用。
+        root.after(60, self._force_app_icon)
+        root.after(300, self._force_app_icon)
         # 相对屏幕居中: 先算屏幕尺寸再定位, 避免窗口总是开在左上角
         root.geometry(self._center_geometry(self.WIN_W, self.WIN_H))
         root.minsize(self.WIN_W, self.WIN_H)   # 显式下限: 赞助卡片加入后布局需求 813px, 锁死尺寸防裁剪
@@ -440,6 +487,13 @@ class TunnelApp:
                                     font=("Microsoft YaHei UI", 14, "bold"), bg="#94e2d5", fg="#11111b",
                                     width=12, relief="flat", activebackground="#f9e2af")
         self.btn_reload.grid(row=2, column=1, padx=8, pady=6)
+        # 检查更新(V2.3 增量): 独立状态机, 不随隧道运行状态变, 只在忙碌/检查中禁用
+        self._update_state = "idle"      # idle / checking / has_new
+        self._update_remote = None
+        self.btn_update = tk.Button(btns, text="检查更新", command=self.check_update,
+                                    font=("Microsoft YaHei UI", 14, "bold"), bg=BTN_HL, fg="#11111b",
+                                    width=26, relief="flat", activebackground="#89dceb")
+        self.btn_update.grid(row=3, column=0, columnspan=2, pady=(8, 2))
 
         # ===== 日志区 =====
         # 常态 disabled, 但仍可选文本; 右键菜单 + Ctrl+C/Ctrl+A 均可复制(见 _build_log_menu)
@@ -491,9 +545,8 @@ class TunnelApp:
         self.root.update_idletasks()
         texts_ms = (time.perf_counter() - self._t0) * 1000
         steps = (
-            # V2.3 修订(2026-11-06): 按要求移除主窗口标题栏左上角图标, 窗口改用系统默认图标。
-            # 方法 _apply_window_icon 及其 png/ico 双通道保留未删, 需要恢复时把下面这行取消注释即可。
-            # ("窗口图标", self._apply_window_icon),
+            # 2026-12-01 按要求恢复: 标题栏 / 任务栏 / Alt+Tab / exe 统一显示蓝盾图标。
+            ("窗口图标", self._apply_window_icon),
             ("赞助二维码", self._mount_sponsor_qr),
             ("配置加载", self.load_config),
         )
@@ -534,11 +587,14 @@ class TunnelApp:
             ("btn_open", BTN_TEXTS["open"]),
             ("btn_save", BTN_TEXTS["save"]),
             ("btn_reload", BTN_TEXTS["reload"]),
+            ("btn_update", BTN_TEXTS["update"]),
         )
         for attr, text in pairs:
             btn = getattr(self, attr, None)
             if btn is None:
                 continue
+            if attr == "btn_update" and getattr(self, "_update_state", "idle") != "idle":
+                continue      # 检查中/已有新版本时, 文案由 _refresh_update_button 管
             try:
                 btn.config(text=text)
             except Exception:
@@ -805,6 +861,177 @@ class TunnelApp:
         except Exception:
             return None
 
+    # ---------- 应用图标钉钉(V2.3 增量: 全位置统一蓝盾) ----------
+    def _app_icon_hicons(self):
+        """从 assets/app.ico 载入 16/32 两档真 HICON(懒加载并缓存, 防句柄被 GC 回收)。
+
+        不依赖 Pillow: LoadImageW 直接从 ICO 容器里挑最接近的尺寸, ICO 本身就带
+        16/24/32/48/64/128/256 七档, 32 与 16 都能原尺寸取到, 不会糊。
+        """
+        cached = getattr(self, "_app_icons", None)
+        if cached:
+            return cached
+        ico = asset_path(ICON_ICO_NAME)
+        if not ico or not os.path.isfile(ico):
+            self._icon_warn(f"图标文件不存在: assets{os.sep}{ICON_ICO_NAME}, 窗口沿用默认图标")
+            return []
+        LR_LOADFROMFILE, IMAGE_ICON = 0x0010, 1
+        icons = []
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.restype = ctypes.c_void_p
+            for size in (16, 32):
+                hicon = user32.LoadImageW(None, ico, IMAGE_ICON, size, size, LR_LOADFROMFILE)
+                if hicon:
+                    icons.append((size, int(hicon)))
+        except Exception as e:
+            self._icon_warn(f"应用图标句柄载入失败(已跳过): {e}")
+            return []
+        if not icons:
+            self._icon_warn(f"应用图标句柄载入为空: {ico}")
+            return []
+        self._app_icons = icons
+        return icons
+
+    def _force_app_icon(self, attempt=1):
+        """把顶层窗口的大小图标都换成蓝盾(app.ico)的 HICON。
+
+        Tk 在窗口映射完成后会用自己的时机再设一次窗口图标, 只设一次会被覆盖回默认
+        羽毛; 这里沿用旧逻辑的「WM_SETICON + WM_GETICON 回读校验 + 400ms 重试」,
+        区别是塞进去的是真 HICON(蓝盾)而不是全透明占位:
+          ICON_SMALL(0) -> 标题栏左上角
+          ICON_BIG(1)   -> 任务栏按钮 / Alt+Tab 切换器
+        最多重试 8 次(约 3s), 幂等; 失败只写日志, 不影响主流程。
+        """
+        if os.name != "nt":
+            return
+        try:
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.SendMessageW.restype = ctypes.c_void_p   # LRESULT 是 64 位句柄, 默认 c_int 会截断
+            WM_SETICON, WM_GETICON = 0x0080, 0x007F
+            icons = self._app_icon_hicons()
+            if not icons:
+                return
+            hwnd = self.root.winfo_id()
+            parent = user32.GetParent(wintypes.HWND(hwnd))  # 真 HWND 是 TkChild 的父窗口
+            if parent:
+                hwnd = parent
+            pending = False
+            for size, hicon in icons:      # 16px -> SMALL, 32px -> BIG
+                idx = 1 if size >= 32 else 0
+                user32.SendMessageW(wintypes.HWND(hwnd), WM_SETICON,
+                                    wintypes.WPARAM(idx), wintypes.LPARAM(hicon))
+                cur = user32.SendMessageW(wintypes.HWND(hwnd), WM_GETICON,
+                                          wintypes.WPARAM(idx), 0)
+                if (int(cur) if cur else 0) != hicon:
+                    pending = True         # 被系统/Tk 覆盖回去了, 稍后重试
+            if pending and attempt < 8:
+                self.root.after(400, lambda: self._force_app_icon(attempt + 1))
+            elif pending:
+                self._icon_warn("[警告] 应用图标多次设置未生效, 已放弃重试")
+        except Exception as e:
+            self._icon_warn(f"[警告] 设置应用图标失败(已跳过): {e}")
+
+    # ---------- 检查更新(V2.3 增量) ----------
+    def check_update(self):
+        """『检查更新 / 前往更新页』按钮的唯一入口。
+
+        idle: 起后台线程拉更新页, 与页面上的最高版本号比较;
+        has_new: 直接打开更新页(看更新说明 + 下载);
+        checking: 忽略重复点击。
+        """
+        st = getattr(self, "_update_state", "idle")
+        if st == "checking":
+            return
+        if st == "has_new":
+            self._open_update_page()
+            return
+        self._update_state = "checking"
+        self._refresh_update_button()
+        self.log(f"正在检查更新(本地 v{APP_VER})...")
+        threading.Thread(target=self._check_update_worker, daemon=True).start()
+
+    def _fetch_update_page(self):
+        """后台线程: 拉更新页 HTML; UA 伪装成浏览器, 防 WAF 掐掉 urllib 默认头。"""
+        req = urllib.request.Request(UPDATE_URL, headers={
+            "User-Agent": UPDATE_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Connection": "close",
+        })
+        with urllib.request.urlopen(req, timeout=UPDATE_TIMEOUT) as resp:
+            raw = resp.read(UPDATE_MAX_BYTES)
+        for enc in ("utf-8", "gbk"):
+            try:
+                return raw.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", "ignore")
+
+    def _check_update_worker(self):
+        """后台线程: 只做网络与解析, 结果一律经 _post 回主线程, 不碰任何控件。"""
+        try:
+            remote = extract_max_ver(self._fetch_update_page())
+            if remote is None:
+                self._post("update_result", None, "更新页未找到版本号")
+            else:
+                self._post("update_result", remote, None)
+        except urllib.error.HTTPError as e:
+            self._post("update_result", None, f"HTTP {e.code}")
+        except urllib.error.URLError as e:
+            self._post("update_result", None, f"网络不可达({e.reason})")
+        except Exception as e:      # 超时/解码等一切异常都不许把线程抛崩
+            self._post("update_result", None, f"{type(e).__name__}: {e}")
+
+    def _on_update_result(self, remote, err):
+        """主线程: 结算检查结果, 只写日志 + 改按钮态, 不弹阻塞式对话框。"""
+        self._update_state = "idle"
+        self._update_remote = remote
+        if err:
+            self.log(f"检查更新失败: {err}; 可手动打开更新页 {UPDATE_URL}")
+        else:
+            local = ver_tuple(APP_VER)
+            if remote and local and remote > local:
+                self._update_state = "has_new"
+                self.log(f"发现新版本 v{ver_text(remote)}(当前 v{APP_VER}), "
+                         f"点『⬆️  前往更新页』查看更新说明与下载: {UPDATE_URL}")
+            else:
+                self.log(f"当前已是最新版本 v{APP_VER}(更新页最高版本 v{ver_text(remote)})")
+        self._refresh_update_button()
+
+    def _open_update_page(self):
+        """用系统默认浏览器打开更新页; 失败只写日志, 并把地址打在日志里方便手抄。"""
+        try:
+            if webbrowser.open(UPDATE_URL):
+                self.log(f"已在浏览器打开更新页: {UPDATE_URL}")
+            else:
+                self.log(f"未能唤起浏览器, 请手动访问更新页: {UPDATE_URL}")
+        except Exception as e:
+            self.log(f"打开更新页失败: {e}; 请手动访问 {UPDATE_URL}")
+
+    def _refresh_update_button(self, busy=None):
+        """更新按钮的独立状态机: idle(可点) / checking(禁用) / has_new(黄底引导)。"""
+        btn = getattr(self, "btn_update", None)
+        if btn is None:
+            return
+        if busy is None:
+            busy = getattr(self, "_busy", False)
+        st = getattr(self, "_update_state", "idle")
+        try:
+            if st == "checking":
+                btn.config(state="disabled", text="⏳  正在检查更新", bg="#585b70")
+            elif st == "has_new":
+                btn.config(state="normal", text="⬆️  前往更新页", bg=BTN_DIRTY)
+            else:
+                # idle 态: 文案复位到完整 emoji 文案(检查中/发现新版本时被改写过)
+                btn.config(state="disabled" if busy else "normal", bg=BTN_HL,
+                           text=BTN_TEXTS["update"])
+        except Exception as e:
+            self._icon_warn(f"更新按钮状态刷新失败(已跳过): {e}")
+
+
     # ---------- 后台消息队列 ----------
     def _post(self, kind, *args):
         """后台线程向主线程投递消息(唯一允许的跨线程通道)"""
@@ -851,6 +1078,9 @@ class TunnelApp:
             self._on_probe(args[0] if args else None)
         elif kind == "stopped":
             self._on_stopped()
+        elif kind == "update_result":
+            self._on_update_result(args[0] if args else None,
+                                   args[1] if len(args) > 1 else None)
 
     # ---------- 配置读写 ----------
     def load_config(self):
@@ -1341,6 +1571,7 @@ class TunnelApp:
             self.btn_save.config(state="disabled" if busy else "normal",
                                  bg=BTN_DIRTY if self._dirty else "#cba6f7")
             self.btn_reload.config(state="disabled" if busy else "normal")
+            self._refresh_update_button(busy)
         except Exception:
             pass
 
