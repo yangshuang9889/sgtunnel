@@ -1,6 +1,6 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
-爽哥面板隧道助手 V2.4
+爽哥面板隧道助手 V2.5
 一键建立 SSH 隧道访问服务器管理面板
 
 认证方式:
@@ -38,7 +38,7 @@ from tkinter import ttk
 
 # ===== 版本 =====
 APP_NAME = "爽哥面板隧道助手"
-APP_VER = "2.4"
+APP_VER = "2.5"
 
 # ===== 路径与常量 =====
 if getattr(sys, "frozen", False):
@@ -1645,16 +1645,57 @@ class TunnelApp:
 
     # ---------- 动作 ----------
     def _fix_key_permission(self, key):
-        """收紧密钥文件 ACL: OpenSSH 拒绝权限过宽的私钥, 文件拷贝后常触发 Bad permissions"""
+        """收紧密钥文件 ACL: OpenSSH 拒绝权限过宽的私钥, 文件拷贝后常触发 Bad permissions。
+
+        v2.5 修复: 旧版用 icacls /grant 追加授权, 清不掉指向同一账户的重复 ACE
+        (例如 "桌面名\\Administrator:(R)" 与 "S-1-5-21-...-500:(R)" 并存时),
+        ssh 会把未能反查名称的 SID 判为"其他用户可访问"而拒绝密钥, 且旧日志会
+        谎报"已自动修复"。现改为切断继承 + 清空全部显式 ACE + 只追加当前用户 (R),
+        并回读 ACL 校验, 只有确认仅剩当前用户时才报成功。
+        """
+        if not key or not os.path.isfile(key):
+            return
+        user = os.getenv("USERNAME") or "Administrator"
+        esc_key = key.replace("'", "''")
+        esc_user = user.replace("'", "''")
+        ps = (
+            "$ErrorActionPreference='Stop';"
+            f"$p='{esc_key}';$u='{esc_user}';"
+            "$acl=(Get-Item -LiteralPath $p).GetAccessControl('Access');"
+            "$acl.SetAccessRuleProtection($true,$false);"
+            "$rules=@($acl.Access);foreach($r in $rules){[void]$acl.RemoveAccessRule($r)};"
+            "$nr=New-Object System.Security.AccessControl.FileSystemAccessRule($u,'Read','Allow');"
+            "$acl.AddAccessRule($nr);"
+            "[void](Set-Acl -LiteralPath $p -AclObject $acl);"
+            "((Get-Item -LiteralPath $p).GetAccessControl('Access').Access | ForEach-Object "
+            "{ $_.IdentityReference.ToString() + ':' + $_.FileSystemRights.ToString() }) -join '|'"
+        )
         try:
-            user = os.getenv("USERNAME") or "Administrator"
-            subprocess.run(
-                ["icacls", key, "/inheritance:r", "/grant:r", f"{user}:(R)"],
-                capture_output=True, text=True, timeout=10,
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive",
+                 "-ExecutionPolicy", "Bypass", "-Command", ps],
+                capture_output=True, timeout=30,
             )
-            self.log("已自动修复密钥文件权限")
+            out = (res.stdout or b"").decode("gbk", "replace").strip()
+            err = (res.stderr or b"").decode("gbk", "replace").strip()
+            if res.returncode != 0 or err:
+                self.log(f"修复密钥权限失败: {(err or out)[:200]}")
+                return
+            entries = [x.strip() for x in out.split("|") if x.strip()]
+            allowed = {user.upper(), "SYSTEM", "ADMINISTRATORS"}
+            leftovers = []
+            for ent in entries:
+                ident = ent.split(":", 1)[0].strip().upper()
+                if ident.split("\\")[-1] not in allowed:
+                    leftovers.append(ent)
+            if leftovers:
+                self.log("密钥权限未能完全收紧, 仍存在额外访问项: "
+                         + ", ".join(leftovers[:3])
+                         + "。请手动右键私钥 → 属性 → 安全 → 高级, 清空后只保留当前用户的读取权限")
+            else:
+                self.log("已自动修复密钥文件权限")
         except Exception as e:
-            self.log(f"修复密钥权限失败(可手动执行 icacls): {e}")
+            self.log(f"修复密钥权限失败: {e}")
 
     def _suggest_free_port(self, base, span=30):
         """端口被占时给出一个真实可用的替代端口(只在后台线程调用, 不阻塞主线程)。

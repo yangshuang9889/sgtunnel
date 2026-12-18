@@ -1,4 +1,4 @@
-# 爽哥面板隧道助手 v2.4
+# 爽哥面板隧道助手 v2.5
 
 ## 一句话介绍
 
@@ -14,10 +14,12 @@
 
 | 版本 | 文件 | 适用平台 |
 | ---- | ---- | -------- |
+| V2.5 | [sgtunnel-v2.5-win64.exe](https://github.com/yangshuang9889/sgtunnel/releases/download/v2.5/sgtunnel-v2.5-win64.exe) | Windows x64 |
 | V2.4 | [sgtunnel-v2.4-win64.exe](https://github.com/yangshuang9889/sgtunnel/releases/download/v2.4/sgtunnel-v2.4-win64.exe) | Windows x64 |
 | V2.3 | [sgtunnel-v2.3-win64.exe](https://github.com/yangshuang9889/sgtunnel/releases/download/v2.3/sgtunnel-v2.3-win64.exe) | Windows x64 |
 
 - 全部版本与更新记录见 [Releases](https://github.com/yangshuang9889/sgtunnel/releases)
+- V2.5 文件大小 11,652,640 字节，SHA256：`358B34175DD3B2C3398D0A8871D9E84C3D2DE2031FCA838AB922D63383349E35`
 - V2.4 文件大小 12,485,356 字节，SHA256：`C3C79FAC9338D83B46737863CE12A355D9B028150D18F30B0B882A3E538FD865`
 - V2.3 文件大小 11,704,565 字节，SHA256：`5E2C2C0D069B9F24C9E130582DEC3381421B1F53E9AE1116FB69A559CDE1E3A6`
 - 发布版为 PyInstaller 打包的单文件 exe，免安装、无需 Python 环境；也可直接以源码方式运行 `sgtunnel.py`
@@ -141,6 +143,7 @@ pyinstaller --clean --noconfirm 爽哥面板隧道助手.spec
 
 ## 版本历史
 
+- **v2.5**：修复「密钥权限自动修复」失效——旧版用 `icacls /grant` 追加授权，无法清除指向同一账户的重复 ACE（`桌面名\Administrator` 与 `S-1-5-21-...-500` 并存），`ssh` 会把未映射 SID 判为「其他用户可访问」而拒绝密钥（`UNPROTECTED PRIVATE KEY FILE` → `Permission denied (publickey)`，退出码 255）。现改为切断继承 + 清空全部显式 ACE + 只追加当前用户 `(R)`，并回读 ACL 校验，仅在确认收紧成功时提示成功，否则给出具体残留项与手动处理步骤
 - **v2.4**：新增「检查更新」按钮——HTTPS 拉取项目更新页比对版本号，发现新版本时按钮变为「前往更新页」直接跳转下载（超时 12 秒、上限 512KB，正则三档兜底取版本号）；修复窗口标题栏与任务栏图标（WM_SETICON 双通道注入 + 回读校验，与 app.ico 像素差异 0%）
 - **v2.3（2026-11-06 修订）**：报错提示全面中文化——`ssh` 输出、退出码、端口占用、参数校验失败一律给出"人话结论 + 下一步动作"两段式说明，不再是英文原文与裸 `code 255`
 - **v2.3**：新增赞助支持卡片（二维码随包分发）、自制应用图标（最终采用用户原图直出，窗口与 exe 双通道生效）；沿用 v2.2 的密码加密存储
